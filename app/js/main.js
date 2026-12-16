@@ -18,6 +18,7 @@ import { renderAfterSchool } from './views/afterschool.js';
 import { renderApprovals } from './views/approvals.js';
 import { renderImporter } from './views/importer.js';
 import { renderSettings } from './views/settings.js';
+import { renderTools } from './views/tools.js';
 import { dayBundle, pendingList, myPendingCount, isNoMeal } from './select.js';
 import { todoList, todoCount, todoSnapshot, newlyAdded, TODO_LABEL } from './todo.js';
 import { postsIn, postBodyClass, postInk } from './views/board.js';
@@ -38,6 +39,7 @@ const TABS = [
   ['trips', '출장', renderTrips],
   ['approvals', '승인함', renderApprovals],
   ['import', '불러오기', renderImporter],
+  ['tools', '파일 도구', renderTools],
   ['settings', '설정', renderSettings],
 ];
 
@@ -45,8 +47,10 @@ const TABS = [
 // 곳이라, 교사에게 열어 두면 들어가서 할 일이 없거나 잘못 눌러 헷갈리기만 한다.
 // 교사가 보는 교과교담·방과후·학사일정은 [일일]·[주간]·[월간] 안에 이미 다 나온다.
 // 시간표·방과후·학사일정은 선생님도 봐야 흐름이 잡힌다. 불러오기는 선생님도 제 일정을 한꺼번에 올린다(확인 대기로). 고치는 단추는 각 화면에서 관리자에게만 보인다.
-const TEACHER_TABS = new Set(['daily', 'weekly', 'monthly', 'timetable', 'afterschool', 'academic', 'trips', 'approvals', 'import', 'settings']);
-const visibleTabs = () => TABS.filter(([k]) => isAdmin() || TEACHER_TABS.has(k));
+const TEACHER_TABS = new Set(['daily', 'weekly', 'monthly', 'timetable', 'afterschool', 'academic', 'trips', 'approvals', 'import', 'tools', 'settings']);
+// 파일 도구는 config.js 의 tools.enabled 로 학교 전체에서 끌 수 있다. 문제가 생기면 끄고 고친다.
+const toolsOn = () => (cfg.tools || {}).enabled !== false;
+const visibleTabs = () => TABS.filter(([k]) => (isAdmin() || TEACHER_TABS.has(k)) && (k !== 'tools' || toolsOn()));
 // 교사에게 '승인함' 은 맞지 않는 이름이다. 교사는 승인하지 않고 제출한다.
 const tabLabel = (key, label) => (key === 'approvals' && !isAdmin() ? '내 제출' : label);
 
@@ -571,9 +575,9 @@ const NAV_ICON = {
   more: '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>',
 };
 // 관리자가 [관리] 로 펴는 탭들
-const MORE_TABS = ['timetable', 'recurring', 'afterschool', 'academic', 'trips', 'import', 'settings'];
-const TEACHER_MORE = ['timetable', 'afterschool', 'academic', 'trips', 'import', 'settings'];
-const moreTabs = () => (isAdmin() ? MORE_TABS : TEACHER_MORE);
+const MORE_TABS = ['timetable', 'recurring', 'afterschool', 'academic', 'trips', 'import', 'tools', 'settings'];
+const TEACHER_MORE = ['timetable', 'afterschool', 'academic', 'trips', 'import', 'tools', 'settings'];
+const moreTabs = () => (isAdmin() ? MORE_TABS : TEACHER_MORE).filter((k) => k !== 'tools' || toolsOn());
 
 /**
  * 휴대전화 아래 탭바. 컴퓨터에서는 보이지 않는다(CSS).

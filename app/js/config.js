@@ -28,6 +28,8 @@ const DEFAULTS = {
   // 학교 구글 계정만 로그인시키려면 도메인을 적는다. 예: 'goe.go.kr'
   googleHostedDomain: '',
   hwp: { font: '함초롬바탕', fontSize: 11 },
+  // 파일 도구 탭 ('바꿈'). 문제가 생기면 enabled 를 false 로 바꿔 올리면 모든 선생님 화면에서 숨는다.
+  tools: { enabled: true },
   // 일일 화면의 교과교담 표에서 **한 줄에 세울 과목들**.
   // 전담 선생님 한 분이 도덕·과학·체육을 함께 맡으면 세 과목이 한 자리에 서야
   // 시간표가 한눈에 읽힌다. 쉼표로 묶고, 줄이 여럿이면 따로 적는다.
@@ -43,7 +45,7 @@ const DEFAULTS = {
 // 지금 브라우저가 돌리고 있는 앱의 판. app/sw.js 의 VERSION 과 같이 올린다.
 // [설정] 에서 서버에 올라간 판과 견줘 보여 준다. '내 화면만 안 바뀐다' 를
 // 눈으로 확인할 수 있어야 하기 때문이다.
-export const APP_VERSION = 'lab-v70';
+export const APP_VERSION = 'lab-v71';
 
 const LS_KEY = 'lab.config';
 
