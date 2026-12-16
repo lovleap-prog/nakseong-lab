@@ -11,6 +11,7 @@ import { zip, unzip } from '../lib/zip.js';
 import { readHwpx } from '../lib/hwpx-read.js';
 import { readXlsx } from '../lib/xlsx-read.js';
 import { unzipNamed } from './unzipx.js';
+import { optimizeJpeg } from './jpegopt.js';
 
 const MM = 72 / 25.4;               // 1mm 를 PDF 단위(pt)로
 const A4 = [595.28, 841.89];
@@ -417,81 +418,55 @@ export async function unpack(files, opts, prog) {
 
 // ── 한글(hwpx) 용량 줄이기 ────────────────────────────
 //
-// hwpx 는 zip 안에 글(XML)과 그림(BinData/*)이 따로 들어 있다. 무거운 것은 거의 늘
-// 휴대폰 사진을 그대로 넣은 그림이라, 그림만 다시 저장하고 나머지는 한 바이트도 건드리지 않는다.
-// - 그림의 쪽 위 크기·자르기 값(XML)은 그대로 둔다. 한글이 그 틀에 맞춰 그린다.
-// - 회전 정보(EXIF)가 있는 사진은 돌리지 않고 그대로 다시 저장한 뒤, 같은 회전 정보를 다시 붙인다.
-//   한글이 회전 정보를 따르든 안 따르든 전과 똑같이 보인다.
-// - BMP 는 무손실 PNG 로 바꾼다(그림 목록 content.hpf 의 이름·형식도 함께 고친다).
-// - 다시 저장했는데 10% 넘게 줄지 않으면 원래 그림을 그대로 둔다.
+// hwpx 는 zip 안에 글(XML)과 그림(BinData/*)이 따로 들어 있다. 글·표·서식 XML 은 한 바이트도
+// 건드리지 않고, 그림만 **화질(픽셀)이 한 점도 바뀌지 않는** 방법으로 다시 저장한다.
+// - JPG: 덧붙은 촬영 정보를 빼고 허프만 표를 다시 짠다(jpegopt.js). 계수가 같은지 스스로 확인한다.
+// - BMP·PNG: 불투명한 그림만 PNG 로 다시 저장하고, 다시 열어 픽셀이 모두 같을 때만 쓴다.
+//   BMP 는 이름이 .png 로 바뀌므로 그림 목록(content.hpf)과 본문 XML 의 경로·형식도 고친다.
+// - 작아지지 않으면 원래 그림을 그대로 둔다. 그림의 크기·자르기 값(XML)은 그대로다.
 
-/** JPEG 의 EXIF 회전 값(1~8)과 그 값이 적힌 자리. 없으면 { o: 1, at: -1 }. */
-function jpegOrientation(u8) {
+const IMG_TYPE = { jpg: 'image/jpg', png: 'image/png' };
+const RAW = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
+
+/** 색 보정 정보나 16비트가 없는 평범한 PNG 인가. 그런 PNG 만 다시 저장해도 똑같이 보인다. */
+function plainPng(u8) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  if (dv.getUint16(0) !== 0xffd8) return 1;
-  let p = 2;
-  while (p + 4 < u8.length) {
-    const marker = dv.getUint16(p);
-    const len = dv.getUint16(p + 2);
-    if (marker === 0xffe1 && dv.getUint32(p + 4) === 0x45786966) { // 'Exif'
-      const t = p + 10;
-      const le = dv.getUint16(t) === 0x4949;
-      const ifd = t + dv.getUint32(t + 4, le);
-      const n = dv.getUint16(ifd, le);
-      for (let i = 0; i < n; i++) {
-        const e = ifd + 2 + i * 12;
-        if (dv.getUint16(e, le) === 0x0112) return { o: dv.getUint16(e + 8, le), at: e + 8, le };
-      }
-      return { o: 1, at: -1 };
-    }
-    if ((marker & 0xff00) !== 0xff00 || marker === 0xffda) break;
-    p += 2 + len;
+  if (u8.length < 33 || dv.getUint32(0) !== 0x89504e47) return false;
+  if (u8[24] > 8) return false;                               // 16비트
+  for (let p = 8; p + 8 <= u8.length;) {
+    const len = dv.getUint32(p);
+    const type = String.fromCharCode(u8[p + 4], u8[p + 5], u8[p + 6], u8[p + 7]);
+    if (/^(iCCP|gAMA|cHRM|sBIT|acTL)$/.test(type)) return false;
+    if (type === 'IEND') return true;
+    p += 12 + len;
   }
-  return { o: 1, at: -1 };
+  return false;
 }
 
-/**
- * 회전 값을 1(그대로)로 바꾼 사본. 브라우저는 그림을 열 때 회전 값을 늘 따르므로
- * (imageOrientation: 'none' 도 요즘 크롬에선 따른다), 저장된 픽셀 그대로 열려면 이렇게 한다.
- */
-function withoutRotation(u8, r) {
-  const c = u8.slice();
-  new DataView(c.buffer).setUint16(r.at, 1, r.le);
-  return c;
+async function pixelsOf(blob) {
+  const bmp = await createImageBitmap(blob, RAW);
+  const c = document.createElement('canvas');
+  c.width = bmp.width; c.height = bmp.height;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bmp, 0, 0);
+  bmp.close?.();
+  return { c, d: g.getImageData(0, 0, c.width, c.height).data };
 }
 
-/** 새 JPEG 에 회전 값 하나만 담은 EXIF 를 붙인다(JFIF 머리 바로 뒤). */
-function withOrientation(jpg, o) {
-  if (o <= 1) return jpg;
-  const exif = new Uint8Array([
-    0xff, 0xe1, 0x00, 0x22,                         // APP1, 길이 34
-    0x45, 0x78, 0x69, 0x66, 0x00, 0x00,             // 'Exif\0\0'
-    0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, // TIFF 머리(큰 끝), IFD0 은 8 에서
-    0x00, 0x01,                                     // 항목 1개
-    0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, o, 0x00, 0x00, // 0x0112 회전, SHORT 1개
-    0x00, 0x00, 0x00, 0x00,                         // 다음 IFD 없음
-  ]);
-  let at = 2;
-  if (jpg[2] === 0xff && jpg[3] === 0xe0) at = 4 + ((jpg[4] << 8) | jpg[5]);
-  const out = new Uint8Array(jpg.length + exif.length);
-  out.set(jpg.subarray(0, at), 0);
-  out.set(exif, at);
-  out.set(jpg.subarray(at), at + exif.length);
+/** BMP·PNG 를 무손실 PNG 로. 불투명하고, 다시 열었을 때 픽셀이 모두 같을 때만 돌려준다. */
+async function losslessPng(bytes) {
+  let a;
+  try { a = await pixelsOf(new Blob([bytes])); } catch { return null; }
+  for (let i = 3; i < a.d.length; i += 4) if (a.d[i] !== 255) return null;   // 투명한 곳이 있으면 그대로
+  const out = new Uint8Array(await (await canvasBlob(a.c, 'image/png')).arrayBuffer());
+  if (out.length >= bytes.length) return null;
+  const b = await pixelsOf(new Blob([out]));
+  if (b.d.length !== a.d.length) return null;
+  for (let i = 0; i < a.d.length; i++) if (a.d[i] !== b.d[i]) return null;
   return out;
 }
 
-function isOpaque(canvas) {
-  const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-  for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return false;
-  return true;
-}
-
-const IMG_TYPE = { jpg: 'image/jpg', png: 'image/png' };
-
 export async function hwpxshrink(files, opts, prog) {
-  const maxSide = Number(opts.side) || 0;
-  const q = Number(opts.q) || 0.8;
-  const pngToJpg = opts.png === 'jpg';
   const outputs = [];
   const notes = [];
   for (const [fi, f] of files.entries()) {
@@ -507,22 +482,16 @@ export async function hwpxshrink(files, opts, prog) {
       prog(`${f.name} 그림 ${i + 1}/${imgs.length}`, (fi + i / Math.max(1, imgs.length)) / files.length);
       const bytes = map[n];
       const ext = extOf(n);
-      if (ext !== 'bmp' && bytes.length < 80 * 1024) { kept++; continue; }      // 이미 작다
-      const rot = ext === 'jpg' || ext === 'jpeg' ? jpegOrientation(bytes) : { o: 1, at: -1 };
-      const raw = rot.o > 1 ? withoutRotation(bytes, rot) : bytes;
-      let bmp;
-      try { bmp = await createImageBitmap(new Blob([raw])); } catch { kept++; continue; }
-      let to = ext === 'jpeg' ? 'jpg' : ext === 'bmp' ? 'png' : ext;
-      let c = drawScaled(bmp, maxSide, 1, false);
-      bmp.close?.();
-      if (to === 'png' && pngToJpg && isOpaque(c)) to = 'jpg';
-      if (to === 'jpg') c = drawScaled(c, 0, 1, true);            // JPG 는 흰 바탕 위에
-      let nb = new Uint8Array(await (await canvasBlob(c, MIME[to], q)).arrayBuffer());
-      if (to === 'jpg') nb = withOrientation(nb, rot.o);
-      const sameKind = to === (ext === 'jpeg' ? 'jpg' : ext);
-      // 10% 넘게 줄지 않으면 원래 그림 그대로. BMP 는 PNG 로만 바꿔도 거의 늘 크게 준다.
-      if (nb.length > bytes.length * 0.9) { kept++; continue; }
-      let name = sameKind ? n : n.replace(/\.[^.]+$/, `.${to}`);
+      let nb = null; let to = ext;
+      if (ext === 'jpg' || ext === 'jpeg') {
+        nb = optimizeJpeg(bytes)?.bytes || null;
+        await new Promise((r) => setTimeout(r));                // 큰 사진 사이에 화면이 멈추지 않게
+      } else if (ext === 'bmp' || plainPng(bytes)) {
+        nb = await losslessPng(bytes);
+        to = 'png';
+      }
+      if (!nb || nb.length >= bytes.length) { kept++; continue; }
+      let name = to === ext ? n : n.replace(/\.[^.]+$/, `.${to}`);
       while (name !== n && map[name]) name = name.replace(/(\.[^.]+)$/, `_2$1`);
       delete map[n];
       map[name] = nb;
@@ -547,7 +516,7 @@ export async function hwpxshrink(files, opts, prog) {
     }
 
     if (!done) {
-      notes.push(`${f.name}: 줄일 만한 사진이 없었어요.`);
+      notes.push(`${f.name}: 화질을 지키면서 더 줄일 수 있는 사진이 없었어요.`);
       continue;
     }
     // 원래 차례를 지키되 이름이 바뀐 것은 그 자리에 둔다. mimetype 은 맨 앞, 압축 없이(규칙).
@@ -557,9 +526,9 @@ export async function hwpxshrink(files, opts, prog) {
     const blob = await zip(entries);
     if (blob.size >= f.size) { notes.push(`${f.name}: 이미 작아서 더 줄지 않았어요.`); continue; }
     outputs.push({ name: `${baseOf(f.name)}_줄임.hwpx`, blob: new Blob([blob], { type: 'application/hwp+zip' }), from: f.size });
-    notes.push(`${f.name}: 그림 ${done}장을 줄였어요${kept ? ` (이미 작거나 더 줄지 않는 그림 ${kept}장은 그대로)` : ''}.`);
+    notes.push(`${f.name}: 그림 ${done}장을 화질 그대로 줄였어요${kept ? ` (더 줄지 않는 그림 ${kept}장은 원래대로)` : ''}.`);
   }
-  if (outputs.length) notes.push('줄인 파일을 한글에서 열어 사진이 잘 보이는지 한 번 확인해 주세요.');
+  if (outputs.length) notes.push('사진 픽셀은 원본과 같아요. 사진에 붙어 있던 촬영 정보(찍은 곳 위치 등)는 지웠어요.');
   return { outputs, note: notes.join('\n') };
 }
 
