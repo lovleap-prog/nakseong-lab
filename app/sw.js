@@ -6,7 +6,7 @@
 //
 // VERSION 은 고칠 때마다 올린다. 올리면 옛 캐시를 통째로 버리고 새로 받는다.
 // 안 올리면 학교 컴퓨터에 낡은 파일이 남아 '내 화면만 다르다' 는 일이 생긴다.
-const VERSION = 'lab-v73';
+const VERSION = 'lab-v74';
 const CACHE = `lab-${VERSION}`;
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
@@ -18,7 +18,7 @@ const ASSETS = [
   './js/lib/xlsx-read.js', './js/lib/zip.js', './js/links.js', './js/main.js', './js/matcher.js',
   './js/memo.js', './js/model.js', './js/sampledata.js', './js/select.js', './js/store-firestore.js',
   './js/store.js', './js/todo.js',
-  './js/tools/catalog.js', './js/tools/icons.js', './js/tools/jpegopt.js', './js/tools/ops.js', './js/tools/prefs.js', './js/tools/unzipx.js',
+  './js/tools/catalog.js', './js/tools/icons.js', './js/tools/jpegopt.js', './js/tools/helper.js', './js/tools/ops.js', './js/tools/prefs.js', './js/tools/unzipx.js',
   './js/tools/util.js', './js/tools/vendor.js', './js/views/tools.js', './js/ui/activityForm.js', './js/ui/exporter.js',
   './js/ui/hilite.js', './js/views/academic.js', './js/views/afterschool.js',
   './js/views/approvals.js', './js/views/bellsbox.js', './js/views/board.js', './js/views/importer.js',

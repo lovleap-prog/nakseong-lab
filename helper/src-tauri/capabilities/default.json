@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "도우미 창이 쓸 수 있는 것. 창은 이 프로그램이 직접 넣은 화면(ui/)만 띄운다.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "bakkum-helper",
+  "private": true,
+  "description": "바꿈 PC 도우미 — 설치 파일은 GitHub Actions(.github/workflows/helper.yml)가 Windows 에서 만든다",
+  "scripts": {
+    "tauri": "tauri",
+    "icon": "tauri icon icon-source.png -o src-tauri/icons",
+    "build": "tauri build --bundles nsis"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

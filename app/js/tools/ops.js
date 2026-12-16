@@ -12,6 +12,7 @@ import { readHwpx } from '../lib/hwpx-read.js';
 import { readXlsx } from '../lib/xlsx-read.js';
 import { unzipNamed } from './unzipx.js';
 import { optimizeJpeg } from './jpegopt.js';
+import { helperConvert, convertEach } from './helper.js';
 
 const MM = 72 / 25.4;               // 1mm 를 PDF 단위(pt)로
 const A4 = [595.28, 841.89];
@@ -466,74 +467,119 @@ async function losslessPng(bytes) {
   return out;
 }
 
+/**
+ * hwpx 한 개(바이트)를 줄인다. 줄일 것이 없으면 blob 은 null.
+ * @returns {{ blob: Blob|null, done: number, kept: number }}
+ */
+async function shrinkHwpx(buf, label, onImg) {
+  const map = await unzip(buf);
+  if (!map.mimetype || !/hwp/i.test(new TextDecoder().decode(map.mimetype))) throw new Error(`${label}: 한글(hwpx) 문서가 아니에요.`);
+
+  const names = Object.keys(map);
+  const imgs = names.filter((n) => /^BinData\/[^/]+\.(jpe?g|png|bmp)$/i.test(n));
+  const renamed = {};          // 옛 경로 → 새 경로
+  let done = 0; let kept = 0;
+  for (const [i, n] of imgs.entries()) {
+    onImg(i, imgs.length);
+    const bytes = map[n];
+    const ext = extOf(n);
+    let nb = null; let to = ext;
+    if (ext === 'jpg' || ext === 'jpeg') {
+      nb = optimizeJpeg(bytes)?.bytes || null;
+      await new Promise((r) => setTimeout(r));                // 큰 사진 사이에 화면이 멈추지 않게
+    } else if (ext === 'bmp' || plainPng(bytes)) {
+      nb = await losslessPng(bytes);
+      to = 'png';
+    }
+    if (!nb || nb.length >= bytes.length) { kept++; continue; }
+    let name = to === ext ? n : n.replace(/\.[^.]+$/, `.${to}`);
+    while (name !== n && map[name]) name = name.replace(/(\.[^.]+)$/, `_2$1`);
+    delete map[n];
+    map[name] = nb;
+    if (name !== n) renamed[n] = name;
+    done++;
+  }
+  if (!done) return { blob: null, done, kept };
+
+  // 이름이 바뀐 그림은 목록(content.hpf)과 본문 XML 의 경로도 고친다. 형식(media-type)도 맞춘다.
+  for (const [from, to] of Object.entries(renamed)) {
+    for (const x of Object.keys(map)) {
+      if (!/\.(xml|hpf)$/i.test(x)) continue;
+      let t = new TextDecoder().decode(map[x]);
+      if (!t.includes(from)) continue;
+      t = t.split(from).join(to);
+      if (/content\.hpf$/i.test(x)) {
+        const esc = to.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+        t = t.replace(new RegExp('<[^>]*href="' + esc + '"[^>]*>'), (tag) =>
+          tag.replace(/media-type="[^"]*"/, `media-type="${IMG_TYPE[extOf(to)]}"`));
+      }
+      map[x] = new TextEncoder().encode(t);
+    }
+  }
+  // 원래 차례를 지키되 이름이 바뀐 것은 그 자리에 둔다. mimetype 은 맨 앞, 압축 없이(규칙).
+  const order = names.map((n) => renamed[n] || n).filter((n, i, a) => map[n] && a.indexOf(n) === i);
+  const entries = order.map((n) => ({ name: n, data: map[n], store: n === 'mimetype' }));
+  entries.sort((a, b) => (b.name === 'mimetype') - (a.name === 'mimetype'));
+  const blob = await zip(entries);
+  return { blob: blob.size < buf.byteLength ? blob : null, done, kept };
+}
+
+const SHRINK_DONE = '사진 픽셀은 원본과 같아요. 사진에 붙어 있던 촬영 정보(찍은 곳 위치 등)는 지웠어요.';
+const shrinkNote = (name, r) => `${name}: 그림 ${r.done}장을 화질 그대로 줄였어요${r.kept ? ` (더 줄지 않는 그림 ${r.kept}장은 원래대로)` : ''}.`;
+
 export async function hwpxshrink(files, opts, prog) {
   const outputs = [];
   const notes = [];
   for (const [fi, f] of files.entries()) {
-    if (extOf(f.name) !== 'hwpx') throw new Error(`${f.name}: hwpx 만 줄일 수 있어요. hwp 는 한글에서 hwpx 로 저장한 뒤 넣어 주세요.`);
-    const map = await unzip(await f.arrayBuffer());
-    if (!map.mimetype || !/hwp/i.test(new TextDecoder().decode(map.mimetype))) throw new Error(`${f.name}: 한글(hwpx) 문서가 아니에요.`);
-
-    const names = Object.keys(map);
-    const imgs = names.filter((n) => /^BinData\/[^/]+\.(jpe?g|png|bmp)$/i.test(n));
-    const renamed = {};          // 옛 경로 → 새 경로
-    let done = 0; let kept = 0;
-    for (const [i, n] of imgs.entries()) {
-      prog(`${f.name} 그림 ${i + 1}/${imgs.length}`, (fi + i / Math.max(1, imgs.length)) / files.length);
-      const bytes = map[n];
-      const ext = extOf(n);
-      let nb = null; let to = ext;
-      if (ext === 'jpg' || ext === 'jpeg') {
-        nb = optimizeJpeg(bytes)?.bytes || null;
-        await new Promise((r) => setTimeout(r));                // 큰 사진 사이에 화면이 멈추지 않게
-      } else if (ext === 'bmp' || plainPng(bytes)) {
-        nb = await losslessPng(bytes);
-        to = 'png';
-      }
-      if (!nb || nb.length >= bytes.length) { kept++; continue; }
-      let name = to === ext ? n : n.replace(/\.[^.]+$/, `.${to}`);
-      while (name !== n && map[name]) name = name.replace(/(\.[^.]+)$/, `_2$1`);
-      delete map[n];
-      map[name] = nb;
-      if (name !== n) renamed[n] = name;
-      done++;
-    }
-
-    // 이름이 바뀐 그림은 목록(content.hpf)과 본문 XML 의 경로도 고친다. 형식(media-type)도 맞춘다.
-    for (const [from, to] of Object.entries(renamed)) {
-      for (const x of Object.keys(map)) {
-        if (!/\.(xml|hpf)$/i.test(x)) continue;
-        let t = new TextDecoder().decode(map[x]);
-        if (!t.includes(from)) continue;
-        t = t.split(from).join(to);
-        if (/content\.hpf$/i.test(x)) {
-          const esc = to.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
-          t = t.replace(new RegExp('<[^>]*href="' + esc + '"[^>]*>'), (tag) =>
-            tag.replace(/media-type="[^"]*"/, `media-type="${IMG_TYPE[extOf(to)]}"`));
-        }
-        map[x] = new TextEncoder().encode(t);
-      }
-    }
-
-    if (!done) {
-      notes.push(`${f.name}: 화질을 지키면서 더 줄일 수 있는 사진이 없었어요.`);
-      continue;
-    }
-    // 원래 차례를 지키되 이름이 바뀐 것은 그 자리에 둔다. mimetype 은 맨 앞, 압축 없이(규칙).
-    const order = names.map((n) => renamed[n] || n).filter((n, i, a) => map[n] && a.indexOf(n) === i);
-    const entries = order.map((n) => ({ name: n, data: map[n], store: n === 'mimetype' }));
-    entries.sort((a, b) => (b.name === 'mimetype') - (a.name === 'mimetype'));
-    const blob = await zip(entries);
-    if (blob.size >= f.size) { notes.push(`${f.name}: 이미 작아서 더 줄지 않았어요.`); continue; }
-    outputs.push({ name: `${baseOf(f.name)}_줄임.hwpx`, blob: new Blob([blob], { type: 'application/hwp+zip' }), from: f.size });
-    notes.push(`${f.name}: 그림 ${done}장을 화질 그대로 줄였어요${kept ? ` (더 줄지 않는 그림 ${kept}장은 원래대로)` : ''}.`);
+    if (extOf(f.name) !== 'hwpx') throw new Error(`${f.name}: hwpx 만 줄일 수 있어요. hwp 는 「한글(hwp) 용량 줄이기」를 써 주세요.`);
+    const r = await shrinkHwpx(await f.arrayBuffer(), f.name,
+      (i, n) => prog(`${f.name} 그림 ${i + 1}/${n}`, (fi + i / Math.max(1, n)) / files.length));
+    if (!r.done) { notes.push(`${f.name}: 화질을 지키면서 더 줄일 수 있는 사진이 없었어요.`); continue; }
+    if (!r.blob) { notes.push(`${f.name}: 이미 작아서 더 줄지 않았어요.`); continue; }
+    outputs.push({ name: `${baseOf(f.name)}_줄임.hwpx`, blob: new Blob([r.blob], { type: 'application/hwp+zip' }), from: f.size });
+    notes.push(shrinkNote(f.name, r));
   }
-  if (outputs.length) notes.push('사진 픽셀은 원본과 같아요. 사진에 붙어 있던 촬영 정보(찍은 곳 위치 등)는 지웠어요.');
+  if (outputs.length) notes.push(SHRINK_DONE);
+  return { outputs, note: notes.join('\n') };
+}
+
+// ── PC 도우미(한글)로 하는 일 ─────────────────────────
+
+export async function hwp2hwpx(files, opts, prog) {
+  return { outputs: await convertEach(files, 'hwpx', prog, ['hwp']) };
+}
+
+export async function hwpx2hwp(files, opts, prog) {
+  return { outputs: await convertEach(files, 'hwp', prog, ['hwpx']) };
+}
+
+export async function hwp2pdf(files, opts, prog) {
+  return { outputs: await convertEach(files, 'pdf', prog, ['hwp', 'hwpx']) };
+}
+
+/** hwp → (도우미) hwpx → 화질 그대로 줄이기 → (도우미) hwp. */
+export async function hwpshrink(files, opts, prog) {
+  const outputs = [];
+  const notes = [];
+  for (const [fi, f] of files.entries()) {
+    if (extOf(f.name) !== 'hwp') throw new Error(`${f.name}: hwp 파일만 줄일 수 있어요.`);
+    const step = (t, k) => prog(`${f.name} — ${t}`, (fi + k) / files.length);
+    step('한글이 hwpx 로 여는 중', 0);
+    const hx = await helperConvert(f, 'hwpx');
+    const r = await shrinkHwpx(await hx.arrayBuffer(), f.name, (i, n) => step(`그림 ${i + 1}/${n}`, 0.3 + 0.4 * (i / Math.max(1, n))));
+    if (!r.done || !r.blob) { notes.push(`${f.name}: 화질을 지키면서 더 줄일 수 있는 사진이 없었어요.`); continue; }
+    step('한글이 hwp 로 다시 저장하는 중', 0.75);
+    const back = await helperConvert(new File([r.blob], `${baseOf(f.name)}.hwpx`), 'hwp');
+    if (back.size >= f.size) { notes.push(`${f.name}: hwp 로 다시 저장하니 줄지 않았어요. 원본을 그대로 쓰세요.`); continue; }
+    outputs.push({ name: `${baseOf(f.name)}_줄임.hwp`, blob: back, from: f.size });
+    notes.push(shrinkNote(f.name, r));
+  }
+  if (outputs.length) notes.push(SHRINK_DONE);
   return { outputs, note: notes.join('\n') };
 }
 
 export const RUN = {
-  hwpxshrink,
+  hwpxshrink, hwp2hwpx, hwpx2hwp, hwp2pdf, hwpshrink,
   img2pdf, pdf2img, imgfmt, imgshrink, pdfshrink, xlsx2csv, extract,
   merge, pick, split, rotate, watermark, pack, unpack,
 };

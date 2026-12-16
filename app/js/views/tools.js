@@ -7,7 +7,8 @@
 // 그 자리의 글과 너비만 바꾼다(한 쪽 그릴 때마다 화면 전체를 새로 그리면 깜빡인다).
 import { h, openModal, toast, download, copyText } from '../lib/dom.js';
 import { zip } from '../lib/zip.js';
-import { CARDS, BY_ID, STATUS, STATUS_HELP, actFits, cardFits } from '../tools/catalog.js';
+import { CARDS, BY_ID, STATUS, STATUS_HELP, actFits, cardFits, statusOf } from '../tools/catalog.js';
+import { HELPER, HELPER_DOWNLOAD, checkHelper } from '../tools/helper.js';
 import { RUN } from '../tools/ops.js';
 import { kindOf, KIND_LABEL, fmtSize, todayStamp, baseOf, extOf } from '../tools/util.js';
 import { loadMenu, saveMenu, resetMenu } from '../tools/prefs.js';
@@ -69,9 +70,10 @@ function pickCard(id) {
  * → 지금 되는 것 → 첫 번째.
  */
 function bestAct(card, ks, n) {
-  return card.acts.find((a) => a.status === 'ready' && actFits(a, ks, n))
+  const ok = (a) => statusOf(a) === 'ready';
+  return card.acts.find((a) => ok(a) && actFits(a, ks, n))
     || (n ? card.acts.find((a) => actFits(a, ks, n)) : null)
-    || card.acts.find((a) => a.status === 'ready') || card.acts[0];
+    || card.acts.find(ok) || card.acts[0];
 }
 
 function optsFor(act) {
@@ -96,7 +98,7 @@ async function run(card, act) {
   const t0 = performance.now();
   try {
     const res = await RUN[act.id](S.files.map((f) => f.file), { ...optsFor(act) }, setProg);
-    S.result = { title: `${card.name} · ${act.label}`, ...res, secs: (performance.now() - t0) / 1000 };
+    S.result = { title: `${card.name} · ${act.label}`, shrink: card.id === 'shrink', ...res, secs: (performance.now() - t0) / 1000 };
   } catch (e) {
     // 쪽 범위를 잘못 적은 것 같은 '알려 줄 일' 이 대부분이라 경고로만 남긴다.
     console.warn(e);
@@ -186,6 +188,8 @@ function openMenuSettings() {
 
 export function renderTools(ctx) {
   CTX = ctx;
+  // 전에 연결해 본 도우미가 있으면 조용히 켜져 있는지 본다(처음엔 묻지 않는다 — helper.js).
+  if (HELPER.known && HELPER.state === 'idle') checkHelper({ quiet: true }).then(() => { fixChoice(); refresh(); });
   const n = S.files.length;
   const ks = kindsNow();
   const menu = loadMenu();
@@ -234,7 +238,46 @@ function head() {
       h('p', { class: 'muted' },
         h('b', {}, '파일은 이 컴퓨터 안에서만 바꿔요.'),
         ' 학교 서버나 다른 곳으로 올리지 않아요. 원본도 그대로 두고 새 파일을 만들어요.')),
-    h('button', { class: 'btn', onClick: openMenuSettings }, '메뉴 칸 고르기'));
+    h('div', { class: 'ft-head-side' },
+      HELPER.known ? helperChip() : null,
+      h('button', { class: 'btn', onClick: openMenuSettings }, '메뉴 칸 고르기')));
+}
+
+async function connectHelper() {
+  const p = checkHelper();
+  refresh();
+  await p;
+  fixChoice();
+  refresh();
+  if (HELPER.state === 'on') toast(HELPER.info?.hwp ? 'PC 도우미와 연결됐어요.' : 'PC 도우미와 연결됐어요. 그런데 이 PC에서 한글을 찾지 못했대요.');
+}
+
+function helperChip() {
+  const st = HELPER.state;
+  const text = st === 'on' ? (HELPER.info?.hwp ? 'PC 도우미 연결됨' : 'PC 도우미 · 한글 없음')
+    : st === 'checking' ? 'PC 도우미 확인 중' : 'PC 도우미 꺼짐';
+  return h('button', {
+    class: `ft-hchip ${st === 'on' && !HELPER.info?.hwp ? 'warn' : st}`,
+    title: st === 'on' ? `바꿈 PC 도우미 v${HELPER.info?.version || ''}` : '눌러서 다시 연결',
+    disabled: st === 'checking' || st === 'on',
+    onClick: connectHelper,
+  }, h('i', { 'aria-hidden': 'true' }), text);
+}
+
+/** 도우미가 해야 하는 일을 골랐는데 아직 연결되지 않았을 때 */
+function helperBox() {
+  const st = HELPER.state;
+  const [title, text] = st === 'checking'
+    ? ['PC 도우미에 연결하는 중…', '크롬이 「이 기기의 다른 앱·기기에 접근」을 허용할지 물으면 [허용]을 눌러 주세요.']
+    : st === 'off'
+      ? ['PC 도우미를 찾지 못했어요', '도우미가 켜져 있는지 화면 오른쪽 아래 알림 영역(시계 옆)을 확인해 주세요. 처음이라면 먼저 받아서 깔아 주세요.']
+      : ['이 일은 PC 도우미가 해요', '처음 한 번만 「바꿈 PC 도우미」를 받아 깔고 [연결하기]를 눌러 주세요. 한글(한컴오피스)이 깔린 Windows PC에서 돼요.'];
+  return h('div', { class: `ft-helper ${st}` },
+    h('div', {}, h('b', {}, title), h('span', { class: 'muted small' }, text)),
+    h('div', { class: 'ft-helper-btns' },
+      h('a', { class: 'btn', href: HELPER_DOWNLOAD, rel: 'noopener' }, 'PC 도우미 받기'),
+      h('button', { class: 'btn btn-primary', disabled: st === 'checking', onClick: connectHelper },
+        st === 'off' ? '다시 연결하기' : '설치했어요 · 연결하기')));
 }
 
 function dropZone(n) {
@@ -275,9 +318,9 @@ function fileList() {
 
 function cardButton(c, ks, n) {
   const fitting = c.acts.filter((a) => !n || actFits(a, ks, n));
-  const ready = fitting.some((a) => a.status === 'ready');
+  const ready = fitting.some((a) => statusOf(a) === 'ready');
   // 지금 안 되는 칸은 언제 되는지 붙인다. 웹에서 곧 되는 것이 하나라도 있으면 '준비 중'.
-  const badge = ready ? '' : (fitting.some((a) => a.status === 'soon') ? '준비 중' : 'PC 도우미');
+  const badge = ready ? '' : (fitting.some((a) => statusOf(a) === 'soon') ? '준비 중' : 'PC 도우미');
   return h('button', {
     class: `ft-card${S.card === c.id ? ' on' : ''}${ready ? '' : ' later'}`,
     'aria-pressed': String(S.card === c.id),
@@ -293,8 +336,9 @@ function panel(card, ks, n) {
   const fits = actFits(act, ks, n);
   const opts = optsFor(act);
 
+  const st = statusOf(act);
   let why = '';
-  if (act.status !== 'ready') why = STATUS_HELP[act.status];
+  if (st !== 'ready') why = STATUS_HELP[st];
   else if (!n) why = `먼저 ${kindsText(act.kinds)} 파일을 넣어 주세요.`;
   else if (act.min && n < act.min) why = `파일이 ${act.min}개 이상 있어야 해요.`;
   else if (!fits) why = `${kindsText(act.kinds)} 파일만 할 수 있어요. 맞지 않는 파일을 빼 주세요.`;
@@ -305,18 +349,18 @@ function panel(card, ks, n) {
       h('button', { class: 'icon-btn', title: '닫기', onClick: () => pickCard(card.id) }, '✕')),
     h('div', { class: 'ft-acts', role: 'radiogroup', 'aria-label': `${card.name} 할 일` },
       ...card.acts.map((a) => {
-        const ok = a.status === 'ready';
+        const ok = statusOf(a) === 'ready';
         return h('button', {
           class: `ft-act${a.id === act.id ? ' on' : ''}${ok ? '' : ' later'}`,
           role: 'radio', 'aria-checked': String(a.id === act.id),
           onClick: () => { S.act = a.id; S.result = null; S.error = ''; refresh(); },
-        }, a.label, ok ? null : h('small', {}, STATUS[a.status]));
+        }, a.label, ok ? null : h('small', {}, STATUS[statusOf(a)]));
       })),
     act.note ? h('p', { class: 'note' }, act.note) : null,
-    act.status === 'ready' && (act.opts || []).length
+    st === 'ready' && (act.opts || []).length
       ? h('div', { class: 'form-grid ft-opts' }, ...(act.opts || []).map((o) => optField(o, opts)))
       : null,
-    why ? h('p', { class: `ft-why${act.status !== 'ready' ? ' later' : ''}` }, why) : null,
+    st === 'pc' ? helperBox() : why ? h('p', { class: `ft-why${st !== 'ready' ? ' later' : ''}` }, why) : null,
     S.running
       ? h('div', { class: 'ft-prog', id: 'ft-prog', role: 'status' },
         h('span', { class: 'ft-prog-text' }, S.prog.text),
@@ -362,7 +406,8 @@ function resultBox() {
     h('div', { class: 'sec-head' },
       h('h3', {}, `다 됐어요 · ${r.title}`),
       h('span', { class: 'muted small' }, `${outs.length ? `${outs.length}개 · ` : ''}${r.secs.toFixed(1)}초`)),
-    totalFrom && totalTo < totalFrom
+    // 크기 줄이기일 때만 얼마나 줄었는지 보여 준다(형식 바꾸기의 크기 차이는 뜻이 없다).
+    r.shrink && totalFrom && totalTo < totalFrom
       ? h('p', { class: 'ft-saved' }, `${fmtSize(totalFrom)} → ${fmtSize(totalTo)} `, h('b', {}, `${Math.round((1 - totalTo / totalFrom) * 100)}% 줄었어요`))
       : null,
     r.note ? h('p', { class: 'note', style: { whiteSpace: 'pre-line' } }, r.note) : null,

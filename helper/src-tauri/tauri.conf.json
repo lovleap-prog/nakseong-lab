@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "바꿈 PC 도우미",
+  "mainBinaryName": "bakkum-helper",
+  "version": "0.1.0",
+  "identifier": "kr.nakseong.bakkumhelper",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "바꿈 PC 도우미",
+        "width": 400,
+        "height": 680,
+        "resizable": false,
+        "maximizable": false,
+        "center": true,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "낙성초등학교 (시험판)",
+    "shortDescription": "학교 앱이 이 PC의 한글로 파일을 바꿀 수 있게 돕는 프로그램",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Korean"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

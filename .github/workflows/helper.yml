@@ -1,0 +1,109 @@
+# 바꿈 PC 도우미 설치 파일 만들기 (Windows)
+#
+# helper/ 를 고쳐 밀어 넣으면 Windows 컴퓨터(깃허브가 빌려줌)에서 설치 파일을 만들고,
+# 켜서 학교 앱 통로가 열리는지 시험한 뒤, 릴리스 'helper-v버전' 에 올린다.
+# 학교 앱의 [PC 도우미 받기] 는 늘 가장 새 릴리스의 bakkum-helper-setup.exe 를 받는다.
+#
+# 서명(코드 서명 인증서) 없이 만든다. 처음 실행할 때 Windows 가 경고한다(시험판).
+name: PC 도우미 만들기
+
+on:
+  push:
+    branches: [main]
+    paths: ['helper/**', '.github/workflows/helper.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: helper
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: helper
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: helper/src-tauri -> target
+
+      - name: 시험 (Rust)
+        working-directory: helper/src-tauri
+        run: cargo test --release
+
+      - name: 설치 파일 만들기
+        run: |
+          npm install --no-audit --no-fund
+          npx tauri build --bundles nsis
+
+      - name: 켜서 통로 시험
+        shell: pwsh
+        run: |
+          $exe = 'src-tauri/target/release/bakkum-helper.exe'
+          $p = Start-Process $exe -ArgumentList '--hidden' -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:41731/ping' -Headers @{ Origin = 'https://lovleap-prog.github.io' }
+              Write-Host "ping: $($r.Content)"
+              if ($r.Content -match '"app":"bakkum-helper"') { $ok = $true }
+            } catch { }
+          }
+          if (-not $ok) { Stop-Process -Id $p.Id -Force; throw '도우미가 통로를 열지 못했어요' }
+          # 다른 사이트에서 온 요청은 막혀야 한다
+          $code = 0
+          try { Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:41731/ping' -Headers @{ Origin = 'https://evil.example' } | Out-Null } catch { $code = $_.Exception.Response.StatusCode.value__ }
+          Write-Host "other site: $code"
+          if ($code -ne 403) { Stop-Process -Id $p.Id -Force; throw '다른 사이트 요청을 막지 못했어요' }
+          # 한글이 없는 컴퓨터: 파워셸 길을 끝까지 지나 '한글을 찾지 못했어요' 가 와야 한다
+          $body = [byte[]](1..64)
+          try {
+            Invoke-WebRequest -UseBasicParsing -Method Post -Uri 'http://127.0.0.1:41731/hwp/convert?from=hwp&to=hwpx' -Headers @{ Origin = 'https://lovleap-prog.github.io' } -Body $body | Out-Null
+          } catch {
+            Write-Host "convert without hwp: $($_.Exception.Response.StatusCode.value__)"
+          }
+          # 두 번째로 켜면 새로 뜨지 않아야 한다(하나만)
+          Start-Process $exe -ArgumentList '--hidden'
+          Start-Sleep -Seconds 4
+          $n = @(Get-Process bakkum-helper -ErrorAction SilentlyContinue).Count
+          Write-Host "processes: $n"
+          Stop-Process -Name bakkum-helper -Force
+          if ($n -ne 1) { throw "도우미가 $n 개 떴어요" }
+
+      - name: 설치 파일 이름 맞추기
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Copy-Item $exe.FullName bakkum-helper-setup.exe
+          Write-Host "$($exe.Name) -> bakkum-helper-setup.exe ($([math]::Round((Get-Item bakkum-helper-setup.exe).Length / 1MB, 1)) MB)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bakkum-helper-setup
+          path: helper/bakkum-helper-setup.exe
+
+      - name: 릴리스에 올리기
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = "helper-v$v"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "PC helper $v (test)" --notes-file RELEASE.md --latest
+          }
+          gh release upload $tag bakkum-helper-setup.exe --clobber

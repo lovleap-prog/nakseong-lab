@@ -16,6 +16,8 @@
 > **시험 중인 새 기능**
 > - **파일 도구 탭 ('바꿈', 1단계)** — 그림→PDF, PDF→그림, 그림 형식·용량, **한글(hwpx) 용량 줄이기**,
 >   PDF 합치기·나누기·돌리기·워터마크, 글자 뽑기, zip 묶기·풀기. 모두 브라우저 안에서만 처리. 안내와 시험 점검표 → [docs/FILE-TOOLS.md](docs/FILE-TOOLS.md)
+> - **바꿈 PC 도우미 (첫 판)** — `helper/`. 이 PC의 한글로 hwp ↔ hwpx, 한글 → PDF, hwp 용량 줄이기.
+>   설치 파일은 깃허브 릴리스에 자동으로 올라감([helper/README.md](helper/README.md)).
 
 ---
 

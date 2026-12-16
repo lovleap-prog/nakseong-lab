@@ -2,10 +2,13 @@
 //
 // 칸(card) 하나에 할 일(act)이 여럿 있다. 예) 'PDF 편집' 칸 → 합치기 · 쪽 고르기 · 나누기 …
 // act.kinds: 받는 파일 종류(util.js 의 kindOf 글자들). '*' 는 아무 파일.
-// act.status: ready(지금 됨) · soon(웹에서 곧 됨, 2단계) · pc(PC 도우미가 있어야 됨, 3단계)
+// act.status: ready(지금 됨) · soon(웹에서 곧 됨, 2단계) · pc(PC 도우미가 있어야 됨)
+// act.helper: PC 도우미 첫 판(0.1)이 하는 일. 도우미가 연결되면 바로 ready 로 바뀐다(statusOf).
+//             helper 가 없는 pc 할 일은 도우미 다음 판에서 붙인다.
 // act.opts: 화면에 그릴 선택 칸. run 은 ops.js 의 RUN[act.id].
 // 칸의 hue 한 가지로 타일 바탕(옅게)과 아이콘(진하게)을 함께 낸다. 아이콘은 icons.js (Phosphor).
 import { ICON } from './icons.js';
+import { HELPER } from './helper.js';
 
 const PAGE = { key: 'page', label: '쪽 크기', type: 'select', def: 'a4auto', choices: [
   ['a4auto', 'A4 (가로 그림은 A4를 눕혀서)'], ['a4', 'A4 세로'], ['image', '그림 크기 그대로'],
@@ -21,7 +24,9 @@ export const CARDS = [
         { key: 'join', label: '만드는 방법', type: 'select', def: 'one', choices: [['one', '모두 한 PDF로 (고른 차례대로)'], ['each', '그림마다 따로']] },
         PAGE, NAME(),
       ] },
-      { id: 'doc2pdf', label: '한글·워드·엑셀을 PDF로', kinds: 'hgwx', status: 'pc' },
+      { id: 'hwp2pdf', label: '한글(hwp·hwpx)을 PDF로', kinds: 'hg', status: 'pc', helper: true,
+        note: 'PC 도우미가 이 PC의 한글로 PDF를 만들어요. 한글에서 인쇄한 것과 똑같이 나와요.' },
+      { id: 'office2pdf', label: '워드·엑셀을 PDF로', kinds: 'wx', status: 'pc' },
     ],
   },
   {
@@ -42,8 +47,10 @@ export const CARDS = [
         { key: 'fmt', label: '바꿀 형식', type: 'select', def: 'jpg', choices: [['jpg', 'JPG'], ['png', 'PNG'], ['webp', 'WebP']] },
       ] },
       { id: 'xlsx2csv', label: '엑셀(.xlsx)을 CSV로', kinds: 'x', status: 'ready', note: '첫 번째 시트만 바꿔요.' },
-      { id: 'hwp2hwpx', label: 'hwp를 hwpx로 (여러 개 한꺼번에)', kinds: 'g', status: 'pc',
-        note: 'hwp는 한컴만 아는 형식이라, 서식을 그대로 옮기려면 한글 프로그램이 있어야 해요. PC 도우미가 이 PC의 한글로 한꺼번에 바꿔요. 지금은 한글에서 [파일 → 다른 이름으로 저장 → 파일 형식: HWPX 문서] 로 바꿀 수 있어요.' },
+      { id: 'hwp2hwpx', label: 'hwp를 hwpx로 (여러 개 한꺼번에)', kinds: 'g', status: 'pc', helper: true,
+        note: 'PC 도우미가 이 PC의 한글로 열어 hwpx 로 저장해요. 서식이 그대로예요.' },
+      { id: 'hwpx2hwp', label: 'hwpx를 hwp로 (여러 개 한꺼번에)', kinds: 'h', status: 'pc', helper: true,
+        note: 'hwp 만 받는 곳에 낼 때 써요. PC 도우미가 이 PC의 한글로 바꿔요.' },
       { id: 'pdf2doc', label: 'PDF를 한글·워드로', kinds: 'p', status: 'pc' },
     ],
   },
@@ -66,8 +73,8 @@ export const CARDS = [
         ] },
       { id: 'hwpxshrink', label: '한글(hwpx) 용량 줄이기', kinds: 'h', status: 'ready',
         note: '사진 화질은 한 점도 떨어뜨리지 않고 줄여요. 글·표·서식도 그대로예요. 사진 속 촬영 정보(위치 등)는 지워요. 휴대폰 사진이 많이 든 문서는 10~40% 정도, BMP 그림이 든 문서는 훨씬 많이 줄어요.' },
-      { id: 'hwpshrink', label: '한글(hwp) 용량 줄이기', kinds: 'g', status: 'pc',
-        note: 'hwp는 PC 도우미가 한글로 hwpx로 바꾼 뒤 줄여요. 지금은 한글에서 hwpx로 저장한 다음 「한글(hwpx) 용량 줄이기」를 쓰면 돼요.' },
+      { id: 'hwpshrink', label: '한글(hwp) 용량 줄이기', kinds: 'g', status: 'pc', helper: true,
+        note: 'PC 도우미가 한글로 hwpx 로 연 뒤, 사진을 화질 그대로 줄이고 다시 hwp 로 저장해요.' },
     ],
   },
   {
@@ -142,13 +149,22 @@ export const CARDS = [
 export const STATUS = {
   ready: '',
   soon: '준비 중 · 2단계',
-  pc: 'PC 도우미 필요 · 3단계',
+  pc: 'PC 도우미 필요',
+  pclater: 'PC 도우미 · 다음 판',
 };
 
 export const STATUS_HELP = {
   soon: '웹에서 할 수 있지만 아직 만들지 않았어요. 2단계에서 붙여요.',
-  pc: '웹 브라우저만으로는 할 수 없어요. PC에 까는 「바꿈 도우미」가 있어야 해요 (3단계).',
+  pc: '웹 브라우저만으로는 할 수 없어요. PC에 까는 「바꿈 PC 도우미」가 이 PC의 한글로 바꿔요.',
+  pclater: '웹 브라우저만으로는 할 수 없어요. 「바꿈 PC 도우미」 다음 판에서 붙여요.',
 };
+
+/** 지금 이 할 일의 상태. 도우미가 연결되면 도우미가 하는 일은 바로 된다. */
+export function statusOf(act) {
+  if (act.status !== 'pc') return act.status;
+  if (!act.helper) return 'pclater';
+  return HELPER.state === 'on' ? 'ready' : 'pc';
+}
 
 export const BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c]));
 
