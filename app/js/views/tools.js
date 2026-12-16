@@ -11,6 +11,7 @@ import { CARDS, BY_ID, STATUS, STATUS_HELP, actFits, cardFits } from '../tools/c
 import { RUN } from '../tools/ops.js';
 import { kindOf, KIND_LABEL, fmtSize, todayStamp, baseOf, extOf } from '../tools/util.js';
 import { loadMenu, saveMenu, resetMenu } from '../tools/prefs.js';
+import { ICON } from '../tools/icons.js';
 
 const S = {
   files: [],          // [{ id, file, kind }]
@@ -27,9 +28,10 @@ let seq = 0;
 let CTX = null;
 const refresh = () => CTX && CTX.refresh();
 
+// 아이콘은 Phosphor duotone(256 격자). 칸마다 hue 한 가지로 타일과 아이콘 색을 함께 낸다(CSS 의 --hue).
 const svg = (paths, cls = '') => h('span', { class: `ft-ico ${cls}`, 'aria-hidden': 'true',
-  html: `<svg viewBox="0 0 24 24">${paths}</svg>` });
-const tile = (c, small) => h('span', { class: `ft-tile${small ? ' sm' : ''}`, style: { background: c.bg, color: c.fg } }, svg(c.icon));
+  html: `<svg viewBox="0 0 256 256" fill="currentColor">${paths}</svg>` });
+const tile = (c, small) => h('span', { class: `ft-tile${small ? ' sm' : ''}`, style: { '--hue': c.hue } }, svg(c.icon));
 
 const kindsNow = () => [...new Set(S.files.map((f) => f.kind))];
 const kindsText = (ks) => (ks === '*' ? '아무 파일' : [...new Set([...ks].map((k) => KIND_LABEL[k]))].join('·'));
@@ -49,25 +51,27 @@ function fixChoice() {
   const card = S.card && BY_ID[S.card];
   if (card) {
     const cur = card.acts.find((a) => a.id === S.act);
-    if (!cur || (n && !actFits(cur, ks, n))) {
-      const fit = card.acts.find((a) => a.status === 'ready' && actFits(a, ks, n));
-      if (fit) S.act = fit.id;
-    }
+    if (!cur || (n && !actFits(cur, ks, n))) S.act = bestAct(card, ks, n).id;
   }
 }
 
 function pickCard(id) {
   S.card = S.card === id ? null : id;
   const card = S.card && BY_ID[S.card];
-  if (card) {
-    const ks = kindsNow(); const n = S.files.length;
-    const fit = card.acts.find((a) => a.status === 'ready' && actFits(a, ks, n))
-      || card.acts.find((a) => a.status === 'ready') || card.acts[0];
-    S.act = fit.id;
-  }
+  if (card) S.act = bestAct(card, kindsNow(), S.files.length).id;
   S.result = null; S.error = '';
   refresh();
   if (S.card) setTimeout(() => document.getElementById('ft-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 30);
+}
+
+/**
+ * 칸을 열 때 먼저 고를 할 일: 파일에 맞고 지금 되는 것 → 파일에 맞는 것(언제 되는지 안내가 보이게)
+ * → 지금 되는 것 → 첫 번째.
+ */
+function bestAct(card, ks, n) {
+  return card.acts.find((a) => a.status === 'ready' && actFits(a, ks, n))
+    || (n ? card.acts.find((a) => actFits(a, ks, n)) : null)
+    || card.acts.find((a) => a.status === 'ready') || card.acts[0];
 }
 
 function optsFor(act) {
@@ -240,7 +244,7 @@ function dropZone(n) {
   });
   return h('label', { class: `ft-drop${n ? ' small' : ''}${S.over ? ' over' : ''}` },
     input,
-    svg('<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>', 'big'),
+    svg(ICON.drop, 'big'),
     h('span', {},
       h('b', {}, n ? '파일 더 넣기' : '파일을 여기에 끌어 놓으세요'),
       h('span', { class: 'muted' }, n ? ' — 끌어 놓거나 눌러서 고르기' : '또는 눌러서 고르세요. 여러 개를 한꺼번에 넣어도 돼요.')));
@@ -270,15 +274,18 @@ function fileList() {
 }
 
 function cardButton(c, ks, n) {
-  const ready = c.acts.some((a) => a.status === 'ready' && (!n || actFits(a, ks, n)));
+  const fitting = c.acts.filter((a) => !n || actFits(a, ks, n));
+  const ready = fitting.some((a) => a.status === 'ready');
+  // 지금 안 되는 칸은 언제 되는지 붙인다. 웹에서 곧 되는 것이 하나라도 있으면 '준비 중'.
+  const badge = ready ? '' : (fitting.some((a) => a.status === 'soon') ? '준비 중' : 'PC 도우미');
   return h('button', {
     class: `ft-card${S.card === c.id ? ' on' : ''}${ready ? '' : ' later'}`,
     'aria-pressed': String(S.card === c.id),
     onClick: () => pickCard(c.id),
   },
   tile(c),
-  h('span', { class: 'ft-card-txt' }, h('b', {}, c.name), h('span', {}, c.sub)),
-  ready ? null : h('span', { class: 'ft-badge' }, '준비 중'));
+  h('span', { class: 'ft-card-txt' }, h('b', {}, c.name), h('span', {}, c.sub),
+    badge ? h('small', { class: 'ft-badge' }, badge) : null));
 }
 
 function panel(card, ks, n) {

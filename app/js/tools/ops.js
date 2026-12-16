@@ -7,7 +7,7 @@ import {
   loadBitmap, drawScaled, canvasBlob, MIME, fitToBytes, readText, fmtSize,
 } from './util.js';
 import { openPdf, loadPdfLib, loadPdfDoc } from './vendor.js';
-import { zip } from '../lib/zip.js';
+import { zip, unzip } from '../lib/zip.js';
 import { readHwpx } from '../lib/hwpx-read.js';
 import { readXlsx } from '../lib/xlsx-read.js';
 import { unzipNamed } from './unzipx.js';
@@ -415,7 +415,156 @@ export async function unpack(files, opts, prog) {
   return { outputs, note: outputs.length ? '' : '빈 zip이에요.' };
 }
 
+// ── 한글(hwpx) 용량 줄이기 ────────────────────────────
+//
+// hwpx 는 zip 안에 글(XML)과 그림(BinData/*)이 따로 들어 있다. 무거운 것은 거의 늘
+// 휴대폰 사진을 그대로 넣은 그림이라, 그림만 다시 저장하고 나머지는 한 바이트도 건드리지 않는다.
+// - 그림의 쪽 위 크기·자르기 값(XML)은 그대로 둔다. 한글이 그 틀에 맞춰 그린다.
+// - 회전 정보(EXIF)가 있는 사진은 돌리지 않고 그대로 다시 저장한 뒤, 같은 회전 정보를 다시 붙인다.
+//   한글이 회전 정보를 따르든 안 따르든 전과 똑같이 보인다.
+// - BMP 는 무손실 PNG 로 바꾼다(그림 목록 content.hpf 의 이름·형식도 함께 고친다).
+// - 다시 저장했는데 10% 넘게 줄지 않으면 원래 그림을 그대로 둔다.
+
+/** JPEG 의 EXIF 회전 값(1~8)과 그 값이 적힌 자리. 없으면 { o: 1, at: -1 }. */
+function jpegOrientation(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  if (dv.getUint16(0) !== 0xffd8) return 1;
+  let p = 2;
+  while (p + 4 < u8.length) {
+    const marker = dv.getUint16(p);
+    const len = dv.getUint16(p + 2);
+    if (marker === 0xffe1 && dv.getUint32(p + 4) === 0x45786966) { // 'Exif'
+      const t = p + 10;
+      const le = dv.getUint16(t) === 0x4949;
+      const ifd = t + dv.getUint32(t + 4, le);
+      const n = dv.getUint16(ifd, le);
+      for (let i = 0; i < n; i++) {
+        const e = ifd + 2 + i * 12;
+        if (dv.getUint16(e, le) === 0x0112) return { o: dv.getUint16(e + 8, le), at: e + 8, le };
+      }
+      return { o: 1, at: -1 };
+    }
+    if ((marker & 0xff00) !== 0xff00 || marker === 0xffda) break;
+    p += 2 + len;
+  }
+  return { o: 1, at: -1 };
+}
+
+/**
+ * 회전 값을 1(그대로)로 바꾼 사본. 브라우저는 그림을 열 때 회전 값을 늘 따르므로
+ * (imageOrientation: 'none' 도 요즘 크롬에선 따른다), 저장된 픽셀 그대로 열려면 이렇게 한다.
+ */
+function withoutRotation(u8, r) {
+  const c = u8.slice();
+  new DataView(c.buffer).setUint16(r.at, 1, r.le);
+  return c;
+}
+
+/** 새 JPEG 에 회전 값 하나만 담은 EXIF 를 붙인다(JFIF 머리 바로 뒤). */
+function withOrientation(jpg, o) {
+  if (o <= 1) return jpg;
+  const exif = new Uint8Array([
+    0xff, 0xe1, 0x00, 0x22,                         // APP1, 길이 34
+    0x45, 0x78, 0x69, 0x66, 0x00, 0x00,             // 'Exif\0\0'
+    0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, // TIFF 머리(큰 끝), IFD0 은 8 에서
+    0x00, 0x01,                                     // 항목 1개
+    0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, o, 0x00, 0x00, // 0x0112 회전, SHORT 1개
+    0x00, 0x00, 0x00, 0x00,                         // 다음 IFD 없음
+  ]);
+  let at = 2;
+  if (jpg[2] === 0xff && jpg[3] === 0xe0) at = 4 + ((jpg[4] << 8) | jpg[5]);
+  const out = new Uint8Array(jpg.length + exif.length);
+  out.set(jpg.subarray(0, at), 0);
+  out.set(exif, at);
+  out.set(jpg.subarray(at), at + exif.length);
+  return out;
+}
+
+function isOpaque(canvas) {
+  const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return false;
+  return true;
+}
+
+const IMG_TYPE = { jpg: 'image/jpg', png: 'image/png' };
+
+export async function hwpxshrink(files, opts, prog) {
+  const maxSide = Number(opts.side) || 0;
+  const q = Number(opts.q) || 0.8;
+  const pngToJpg = opts.png === 'jpg';
+  const outputs = [];
+  const notes = [];
+  for (const [fi, f] of files.entries()) {
+    if (extOf(f.name) !== 'hwpx') throw new Error(`${f.name}: hwpx 만 줄일 수 있어요. hwp 는 한글에서 hwpx 로 저장한 뒤 넣어 주세요.`);
+    const map = await unzip(await f.arrayBuffer());
+    if (!map.mimetype || !/hwp/i.test(new TextDecoder().decode(map.mimetype))) throw new Error(`${f.name}: 한글(hwpx) 문서가 아니에요.`);
+
+    const names = Object.keys(map);
+    const imgs = names.filter((n) => /^BinData\/[^/]+\.(jpe?g|png|bmp)$/i.test(n));
+    const renamed = {};          // 옛 경로 → 새 경로
+    let done = 0; let kept = 0;
+    for (const [i, n] of imgs.entries()) {
+      prog(`${f.name} 그림 ${i + 1}/${imgs.length}`, (fi + i / Math.max(1, imgs.length)) / files.length);
+      const bytes = map[n];
+      const ext = extOf(n);
+      if (ext !== 'bmp' && bytes.length < 80 * 1024) { kept++; continue; }      // 이미 작다
+      const rot = ext === 'jpg' || ext === 'jpeg' ? jpegOrientation(bytes) : { o: 1, at: -1 };
+      const raw = rot.o > 1 ? withoutRotation(bytes, rot) : bytes;
+      let bmp;
+      try { bmp = await createImageBitmap(new Blob([raw])); } catch { kept++; continue; }
+      let to = ext === 'jpeg' ? 'jpg' : ext === 'bmp' ? 'png' : ext;
+      let c = drawScaled(bmp, maxSide, 1, false);
+      bmp.close?.();
+      if (to === 'png' && pngToJpg && isOpaque(c)) to = 'jpg';
+      if (to === 'jpg') c = drawScaled(c, 0, 1, true);            // JPG 는 흰 바탕 위에
+      let nb = new Uint8Array(await (await canvasBlob(c, MIME[to], q)).arrayBuffer());
+      if (to === 'jpg') nb = withOrientation(nb, rot.o);
+      const sameKind = to === (ext === 'jpeg' ? 'jpg' : ext);
+      // 10% 넘게 줄지 않으면 원래 그림 그대로. BMP 는 PNG 로만 바꿔도 거의 늘 크게 준다.
+      if (nb.length > bytes.length * 0.9) { kept++; continue; }
+      let name = sameKind ? n : n.replace(/\.[^.]+$/, `.${to}`);
+      while (name !== n && map[name]) name = name.replace(/(\.[^.]+)$/, `_2$1`);
+      delete map[n];
+      map[name] = nb;
+      if (name !== n) renamed[n] = name;
+      done++;
+    }
+
+    // 이름이 바뀐 그림은 목록(content.hpf)과 본문 XML 의 경로도 고친다. 형식(media-type)도 맞춘다.
+    for (const [from, to] of Object.entries(renamed)) {
+      for (const x of Object.keys(map)) {
+        if (!/\.(xml|hpf)$/i.test(x)) continue;
+        let t = new TextDecoder().decode(map[x]);
+        if (!t.includes(from)) continue;
+        t = t.split(from).join(to);
+        if (/content\.hpf$/i.test(x)) {
+          const esc = to.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+          t = t.replace(new RegExp('<[^>]*href="' + esc + '"[^>]*>'), (tag) =>
+            tag.replace(/media-type="[^"]*"/, `media-type="${IMG_TYPE[extOf(to)]}"`));
+        }
+        map[x] = new TextEncoder().encode(t);
+      }
+    }
+
+    if (!done) {
+      notes.push(`${f.name}: 줄일 만한 사진이 없었어요.`);
+      continue;
+    }
+    // 원래 차례를 지키되 이름이 바뀐 것은 그 자리에 둔다. mimetype 은 맨 앞, 압축 없이(규칙).
+    const order = names.map((n) => renamed[n] || n).filter((n, i, a) => map[n] && a.indexOf(n) === i);
+    const entries = order.map((n) => ({ name: n, data: map[n], store: n === 'mimetype' }));
+    entries.sort((a, b) => (b.name === 'mimetype') - (a.name === 'mimetype'));
+    const blob = await zip(entries);
+    if (blob.size >= f.size) { notes.push(`${f.name}: 이미 작아서 더 줄지 않았어요.`); continue; }
+    outputs.push({ name: `${baseOf(f.name)}_줄임.hwpx`, blob: new Blob([blob], { type: 'application/hwp+zip' }), from: f.size });
+    notes.push(`${f.name}: 그림 ${done}장을 줄였어요${kept ? ` (이미 작거나 더 줄지 않는 그림 ${kept}장은 그대로)` : ''}.`);
+  }
+  if (outputs.length) notes.push('줄인 파일을 한글에서 열어 사진이 잘 보이는지 한 번 확인해 주세요.');
+  return { outputs, note: notes.join('\n') };
+}
+
 export const RUN = {
+  hwpxshrink,
   img2pdf, pdf2img, imgfmt, imgshrink, pdfshrink, xlsx2csv, extract,
   merge, pick, split, rotate, watermark, pack, unpack,
 };

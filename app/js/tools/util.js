@@ -2,7 +2,7 @@
 
 /**
  * 파일 종류 한 글자.
- * i 그림 · p PDF · h 한글(hwpx) · w 그 밖의 문서(hwp·워드·파워포인트) · x 표(엑셀·csv)
+ * i 그림 · p PDF · h 한글(hwpx) · g 옛 한글(hwp) · w 그 밖의 문서(워드·파워포인트) · x 표(엑셀·csv)
  * t 글(txt) · v 영상·소리 · a zip · r 그 밖의 압축(7z·알집…) · o 모름
  */
 export function kindOf(file) {
@@ -12,7 +12,8 @@ export function kindOf(file) {
   if (/^(jpe?g|png|gif|webp|bmp|heic|heif|avif|tiff?)$/.test(ext) || t.startsWith('image/')) return 'i';
   if (ext === 'pdf' || t === 'application/pdf') return 'p';
   if (ext === 'hwpx') return 'h';
-  if (/^(hwp|docx?|pptx?|odt|rtf|show|cell)$/.test(ext)) return 'w';
+  if (ext === 'hwp') return 'g';
+  if (/^(docx?|pptx?|odt|rtf|show|cell)$/.test(ext)) return 'w';
   if (/^(xlsx|xls|csv)$/.test(ext)) return 'x';
   if (ext === 'txt' || t === 'text/plain') return 't';
   if (/^(mp4|mov|avi|mkv|wmv|webm|mp3|wav|m4a|aac|ogg|flac)$/.test(ext) || t.startsWith('video/') || t.startsWith('audio/')) return 'v';
@@ -22,7 +23,7 @@ export function kindOf(file) {
 }
 
 export const KIND_LABEL = {
-  i: '그림', p: 'PDF', h: '한글', w: '문서', x: '표', t: '글', v: '영상·소리', a: '압축', r: '압축', o: '파일',
+  i: '그림', p: 'PDF', h: '한글', g: '한글', w: '문서', x: '표', t: '글', v: '영상·소리', a: '압축', r: '압축', o: '파일',
 };
 
 export const extOf = (name) => (name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '');
